@@ -5,7 +5,7 @@ use std::{
     time::Duration,
 };
 
-const PIXEL_COUNT: usize = 8;
+const PIXEL_COUNT: usize = 48;
 const FRAME_DELAY_MS: u64 = 35;
 const COLOR_SPREAD: u16 = 24;
 const COLOR_SPEED: u16 = 3;
