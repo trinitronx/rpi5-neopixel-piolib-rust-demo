@@ -1,8 +1,9 @@
 use pio_pi5_rs::*;
 use std::{
     error::Error,
+    sync::{Arc, Mutex},
     thread::{self},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 const PIXEL_COUNT: usize = 48;
@@ -42,15 +43,48 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     println!("init success");
 
+    // Set up Ctrl+C handler
+    let shutdown = Arc::new(Mutex::new(false));
+    let shutdown_clone = shutdown.clone();
+
+    ctrlc::set_handler(move || {
+        println!("\nShutting down, turning off LEDs...");
+        *shutdown_clone.lock().unwrap() = true;
+    })
+    .expect("Error setting Ctrl-C handler");
+
+    // Select effect: 0 = rainbow sparkle, 1 = sine wave
+    let effect = 1;
+
+    match effect {
+        0 => rainbow_sparkle_effect(&state_machine, &shutdown),
+        1 => sine_wave_effect(&state_machine, &shutdown),
+        _ => rainbow_sparkle_effect(&state_machine, &shutdown),
+    }?;
+
+    // Turn off all LEDs before exiting
+    turn_off_leds(&state_machine)?;
+    println!("LEDs turned off, exiting");
+    Ok(())
+}
+
+fn rainbow_sparkle_effect(
+    state_machine: &StateMachine,
+    shutdown: &Arc<Mutex<bool>>,
+) -> Result<(), Box<dyn std::error::Error>> {
     // Build a smooth rainbow chase with a gentle breathing effect by advancing a shared frame counter.
-    let mut frame: u16 = 0;
+    let mut frame: u32 = 0;
     loop {
-        let breathe = triangle_wave(frame, BREATH_PERIOD);
+        if *shutdown.lock().unwrap() {
+            break;
+        }
+
+        let breathe = triangle_wave(frame as u16, BREATH_PERIOD);
 
         for led in 0..PIXEL_COUNT {
-            let color_index = frame.wrapping_add((led as u16) * COLOR_SPREAD) as u8;
-            let sparkle_phase = frame.wrapping_add((led as u16) * SPARKLE_SPACING);
-            let sparkle = triangle_wave(sparkle_phase, SPARKLE_PERIOD);
+            let color_index = frame.wrapping_add((led as u32) * COLOR_SPREAD as u32) as u8;
+            let sparkle_phase = frame.wrapping_add((led as u32) * SPARKLE_SPACING as u32);
+            let sparkle = triangle_wave(sparkle_phase as u16, SPARKLE_PERIOD);
 
             let mut brightness = BASE_BRIGHTNESS + mul_u8(breathe, sparkle) as u16;
             if brightness > 255 {
@@ -62,9 +96,62 @@ fn main() -> Result<(), Box<dyn Error>> {
             state_machine.put(packed, true)?;
         }
 
-        frame = frame.wrapping_add(COLOR_SPEED);
+        frame = frame.wrapping_add(COLOR_SPEED as u32);
         thread::sleep(Duration::from_millis(FRAME_DELAY_MS));
     }
+    Ok(())
+}
+
+fn sine_wave_effect(
+    state_machine: &StateMachine,
+    shutdown: &Arc<Mutex<bool>>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let start_time = Instant::now();
+    let period0 = 2.0;
+    let period1 = 2.1;
+    let period2 = 2.2;
+    let intensity = 200.0;
+    let pi = std::f32::consts::PI;
+
+    loop {
+        if *shutdown.lock().unwrap() {
+            break;
+        }
+
+        let elapsed = start_time.elapsed().as_secs_f32();
+
+        for led in 0..PIXEL_COUNT {
+            let phase_offset = (led as f32) * 4.0 * pi / (PIXEL_COUNT as f32);
+
+            // Calculate sine wave for each channel with slightly different periods
+            let r_val =
+                intensity * ((1.0 + (2.0 * pi * elapsed / period0 + phase_offset).sin()) / 2.0);
+            let g_val =
+                intensity * ((1.0 + (2.0 * pi * elapsed / period1 + phase_offset).sin()) / 2.0);
+            let b_val =
+                intensity * ((1.0 + (2.0 * pi * elapsed / period2 + phase_offset).sin()) / 2.0);
+
+            let r = (r_val.clamp(0.0, 255.0)) as u8;
+            let g = (g_val.clamp(0.0, 255.0)) as u8;
+            let b = (b_val.clamp(0.0, 255.0)) as u8;
+
+            let packed = pack_grb(r, g, b);
+            state_machine.put(packed, true)?;
+        }
+
+        thread::sleep(Duration::from_millis(FRAME_DELAY_MS));
+    }
+    Ok(())
+}
+
+fn turn_off_leds(state_machine: &StateMachine) -> Result<(), Box<dyn std::error::Error>> {
+    let packed = pack_grb(0, 0, 0);
+    for _ in 0..PIXEL_COUNT {
+        state_machine.put(packed, true)?;
+    }
+    // Wait for transmission to complete (WS2812 needs time to latch data)
+    thread::sleep(Duration::from_millis(10));
+    Ok(())
 }
 
 fn pack_grb(r: u8, g: u8, b: u8) -> u32 {
