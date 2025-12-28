@@ -22,7 +22,7 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     let gpio = 4;
 
-    println!("ws2812 raspberry pi tesing, running on gpio {}", gpio);
+    println!("ws2812 raspberry pi testing, running on gpio {}", gpio);
 
     let rgbw = true;
     //init
